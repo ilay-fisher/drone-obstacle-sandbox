@@ -1,0 +1,20 @@
+{
+  "name": "drone-sandbox-services",
+  "version": "1.0.0",
+  "description": "Backend microservices (gateway, scenarios, telemetry) and their shared library, as one npm workspace",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "shared",
+    "scenarios",
+    "telemetry",
+    "gateway"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
