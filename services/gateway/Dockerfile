@@ -1,28 +1,29 @@
 # syntax=docker/dockerfile:1
-# Build context: services/gateway (`docker build services/gateway`).
+# Build context is the services/ directory (one workspace lockfile for every service):
+#   docker build -f services/gateway/Dockerfile services
 
-# Stage 1: compile TypeScript with all dev dependencies.
+# Stage 1: compile the gateway with all dev dependencies.
 FROM node:24-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci
-COPY tsconfig.json tsconfig.build.json ./
-COPY src ./src
-RUN npm run build
+COPY gateway ./gateway
+RUN npm ci --workspace drone-sandbox-gateway
+RUN npm run build --workspace drone-sandbox-gateway
 
 # Stage 2: production dependencies only.
 FROM node:24-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+COPY gateway/package.json ./gateway/package.json
+RUN npm ci --omit=dev --workspace drone-sandbox-gateway
 
 # Stage 3: minimal runtime, non-root.
 FROM node:24-alpine
 ENV NODE_ENV=production
-WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
-COPY --from=build /app/dist ./dist
-COPY package.json ./
+WORKDIR /app/gateway
+COPY --from=deps /app/node_modules /app/node_modules
+COPY --from=build /app/gateway/dist ./dist
+COPY gateway/package.json ./
 USER node
 EXPOSE 3001
 CMD ["node", "dist/server.js"]
