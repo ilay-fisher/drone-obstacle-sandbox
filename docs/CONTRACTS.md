@@ -171,10 +171,12 @@ host port, bound to `127.0.0.1`.
 | `/api/scenarios`, `/api/scenarios/*` | scenarios `:4001` same path |
 | `/api/runs`, `/api/stats` | telemetry `:4002` same path |
 | `/internal/*` (any prefix spelling, including encoded or `..` forms) | never proxied: 404 `not_found` |
-| `/docs` | Swagger UI listing both services' specs (fetched from `GET /openapi.json` on each) |
+| `/docs` | Swagger UI (self-hosted `swagger-ui-dist`) listing both services' specs, proxied from each service's `GET /openapi.json` as `/docs/specs/scenarios.json` and `/docs/specs/telemetry.json`; the page loads when a service is down |
 | `/health` | aggregate of each service's `GET /health` (section 4 shape), 2 s timeout per service |
 
-- Request ids: the gateway accepts an incoming `x-request-id` or generates a UUID, forwards it
+- Routing is exact: only the paths above are forwarded; `/api/runs/<x>` and `/api/stats/<x>` are 404.
+- Rate limit: one shared budget across all POST routes per client, keyed on the socket IP (no `trustProxy`; the gateway is the edge).
+- Request ids: the gateway accepts an incoming `x-request-id` matching `[A-Za-z0-9._:-]{1,128}` (anything else is replaced) or generates a UUID, forwards it
   upstream, and returns it in the response. Services log it and forward it on internal calls.
 - Upstream errors: connection refused or timeout (5 s) -> 503 `{ error: { code: "upstream_unavailable" } }`;
   invalid upstream response -> 502 `{ error: { code: "bad_gateway" } }`. Upstream 4xx/5xx bodies pass through unchanged.
