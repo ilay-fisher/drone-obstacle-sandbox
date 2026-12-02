@@ -1,0 +1,35 @@
+{
+  "name": "drone-sandbox-gateway",
+  "version": "1.0.0",
+  "description": "API gateway: routing, helmet, CORS, POST rate limit, request ids, aggregated /health and /docs",
+  "scripts": {
+    "dev": "NODE_ENV=development tsx watch src/server.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/server.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "type": "module",
+  "dependencies": {
+    "@fastify/cors": "^11.4.3",
+    "@fastify/helmet": "^13.2.0",
+    "@fastify/rate-limit": "^11.2.2",
+    "@fastify/reply-from": "^12.9.2",
+    "@fastify/static": "^11.0.0",
+    "fastify": "^5.12.8",
+    "pino": "^10.4.0",
+    "swagger-ui-dist": "^5.36.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "pino-pretty": "^13.2.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  }
+}
