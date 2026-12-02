@@ -106,13 +106,16 @@ build succeeds whether or not the artifact exists. If it is missing or fails to
 instantiate, log a warning and return the TypeScript fallback, which implements the same
 algorithms (A* and D* Lite) over the same flat buffers.
 
-## 4. Backend REST API (server/, default port 3001, prefix `/api`)
+## 4. Backend REST API (public, served by the gateway on port 3001, prefix `/api`)
+
+This is the only API the web app sees. Since the microservices split (section 5, ADR-001 in
+`docs/DECISIONS.md`) the gateway routes these paths to the owning service; shapes are unchanged.
 
 All bodies are JSON, validated with zod. Errors use `{ "error": { "code": string, "message": string } }`.
 
 | Method | Path | Body / Query | Response |
 |---|---|---|---|
-| GET | `/health` | none | `{ status: "ok", db: "ok" \| "down" }` |
+| GET | `/health` | none | `{ status: "ok", db: "ok" \| "down", services: { scenarios: "ok" \| "down", telemetry: "ok" \| "down" } }` (`db` is `ok` only when every service reports `ok`) |
 | GET | `/api/scenarios` | none | `ScenarioSummary[]` (id, name, width, height, createdAt) |
 | GET | `/api/scenarios/:id` | none | `Scenario` or 404 |
 | POST | `/api/scenarios` | `ScenarioInput` | 201 `Scenario` |
@@ -146,3 +149,59 @@ type Run = RunInput & { id: string; createdAt: string };
 The web app calls the API through the Vite dev proxy (`/api` -> `http://localhost:3001`).
 The visualizer must stay fully usable when the API is down: Save/Load buttons show an
 "API offline" state and the simulation is unaffected.
+
+## 5. Microservices (services/, Docker Compose)
+
+The backend is three Node.js 24 + Fastify + zod services in an npm workspace under
+`services/`, plus a shared library. Each service owns its own PostgreSQL database; no service
+reads another's tables. Only the gateway (and Postgres, for local tooling) is published on a
+host port, bound to `127.0.0.1`.
+
+| Service | Dir | Port (container) | Owns | Database / role |
+|---|---|---|---|---|
+| gateway | `services/gateway` | 3001 (host `API_PORT`, default 3001) | edge: routing, helmet, CORS, POST rate limit (120/min per client), request ids, `/health`, `/docs` | none |
+| scenarios | `services/scenarios` | 4001 (not published) | `/api/scenarios*` | `scenarios` / role `scenarios` |
+| telemetry | `services/telemetry` | 4002 (not published) | `/api/runs`, `/api/stats` | `telemetry` / role `telemetry` |
+| shared | `services/shared` | library | errors, error handler, base app builder, config parsing | none |
+
+### 5.1 Gateway routing
+
+| Public path | Upstream |
+|---|---|
+| `/api/scenarios`, `/api/scenarios/*` | scenarios `:4001` same path |
+| `/api/runs`, `/api/stats` | telemetry `:4002` same path |
+| `/internal/*` (any prefix spelling, including encoded or `..` forms) | never proxied: 404 `not_found` |
+| `/docs` | Swagger UI listing both services' specs (fetched from `GET /openapi.json` on each) |
+| `/health` | aggregate of each service's `GET /health` (section 4 shape), 2 s timeout per service |
+
+- Request ids: the gateway accepts an incoming `x-request-id` or generates a UUID, forwards it
+  upstream, and returns it in the response. Services log it and forward it on internal calls.
+- Upstream errors: connection refused or timeout (5 s) -> 503 `{ error: { code: "upstream_unavailable" } }`;
+  invalid upstream response -> 502 `{ error: { code: "bad_gateway" } }`. Upstream 4xx/5xx bodies pass through unchanged.
+- Env: `PORT`, `SCENARIOS_URL` (default `http://scenarios:4001`), `TELEMETRY_URL` (default
+  `http://telemetry:4002`), `CORS_ORIGIN`, `LOG_LEVEL`, `RATE_LIMIT_MAX`.
+
+### 5.2 Service endpoints
+
+Every service exposes `GET /health` -> `{ status: "ok", db: "ok" | "down" }` and
+`GET /openapi.json`, plus its public routes from section 4 (same paths, same shapes, same
+error format). Internal routes are reachable only on the Compose network:
+
+| Service | Method | Path | Response |
+|---|---|---|---|
+| scenarios | GET | `/internal/scenarios/:id` | 200 `{ id, exists: true }` or 404 |
+| telemetry | POST | `/internal/scenario-deleted/:id` | 204; sets `scenarioId` to `null` on that scenario's runs (idempotent) |
+
+### 5.3 Cross-service rules
+
+- `POST /api/runs` with a non-null `scenarioId`: telemetry calls scenarios
+  `/internal/scenarios/:id` (timeout 2 s). 404 -> 404 `not_found` "Scenario not found" (same as
+  before the split); unreachable or timeout -> 503 `upstream_unavailable`; the run is not stored in either error case.
+- `DELETE /api/scenarios/:id`: after the row is deleted, scenarios calls telemetry
+  `/internal/scenario-deleted/:id` with up to 2 retries (200 ms, 600 ms backoff). A failure is
+  logged at `error` with the scenario id and request id and never fails the delete (204 still
+  returned). Runs therefore become `scenarioId: null` eventually, not atomically.
+- Each service runs its own SQL migrations on start from its `migrations/` dir.
+- Env per service: `PORT`, `DATABASE_URL`, `LOG_LEVEL`, plus `TELEMETRY_URL` (scenarios) and
+  `SCENARIOS_URL` (telemetry).
+
