@@ -1,6 +1,8 @@
+// Test helpers for the scenarios service: valid request bodies and an app over in-memory fakes.
 import type { FastifyInstance } from 'fastify';
 import { buildApp, type AppDeps } from '../src/app.js';
-import { InMemoryRunRepository, InMemoryScenarioRepository } from '../src/repositories/memory.js';
+import { InMemoryScenarioRepository } from '../src/repositories/memory.js';
+import type { TelemetryNotifier } from '../src/telemetryClient.js';
 
 /** Builds a valid scenario body (default 10x8 grid, one wall, one patrol). */
 export function validScenario(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -21,44 +23,38 @@ export function validScenario(overrides: Record<string, unknown> = {}): Record<s
   };
 }
 
-/** Builds a valid run body. */
-export function validRun(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    scenarioId: null,
-    engineMode: 'C++ Wasm',
-    planMode: 'dstar',
-    status: 'reached',
-    replans: 4,
-    avgReplanMs: 0.25,
-    maxReplanMs: 0.9,
-    nodesExpanded: 1200,
-    pathCost: 51.3,
-    durationMs: 8000,
-    ...overrides,
-  };
-}
-
 /** Base64 of `n` zero bytes. */
 export function zeroCells(n: number): string {
   return Buffer.from(new Uint8Array(n)).toString('base64');
 }
 
+/** A notifier that records its calls and can be told to fail. */
+export class FakeNotifier implements TelemetryNotifier {
+  readonly calls: { scenarioId: string; requestId: string | undefined }[] = [];
+  failWith: Error | null = null;
+
+  async scenarioDeleted(scenarioId: string, requestId?: string): Promise<void> {
+    this.calls.push({ scenarioId, requestId });
+    if (this.failWith) throw this.failWith;
+  }
+}
+
 export interface TestApp {
   app: FastifyInstance;
   scenarios: InMemoryScenarioRepository;
-  runs: InMemoryRunRepository;
+  notifier: FakeNotifier;
 }
 
-/** Builds the app over in-memory repositories with logging off. */
+/** Builds the app over in-memory repositories and a fake telemetry notifier, with logging off. */
 export async function buildTestApp(overrides: Partial<AppDeps> = {}): Promise<TestApp> {
   const scenarios = new InMemoryScenarioRepository();
-  const runs = new InMemoryRunRepository(scenarios);
+  const notifier = new FakeNotifier();
   const app = await buildApp({
     scenarios,
-    runs,
+    telemetry: notifier,
     checkDb: async () => true,
     logger: false,
     ...overrides,
   });
-  return { app, scenarios, runs };
+  return { app, scenarios, notifier };
 }

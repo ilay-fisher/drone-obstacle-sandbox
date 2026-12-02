@@ -9,10 +9,6 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "outDir": "dist",
-    "rootDir": ".",
-    "types": ["node"],
-    "noEmit": true
-  },
-  "include": ["src", "test", "vitest.config.ts"]
+    "types": ["node"]
+  }
 }

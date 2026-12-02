@@ -1,3 +1,4 @@
+// Route tests for /api/stats: averages, percentile and per-engine grouping.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildTestApp, validRun } from './helpers.js';

@@ -1,38 +1,59 @@
+// Route tests for /api/runs: validation, scenario existence checks via the scenarios client, listing.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { buildTestApp, validRun, validScenario } from './helpers.js';
+import { buildTestApp, validRun, type TestApp } from './helpers.js';
 
+let t: TestApp;
 let app: FastifyInstance;
 
 beforeEach(async () => {
-  ({ app } = await buildTestApp());
+  t = await buildTestApp();
+  app = t.app;
 });
 afterEach(async () => {
   await app.close();
 });
 
-const post = (payload: unknown) => app.inject({ method: 'POST', url: '/api/runs', payload: payload as object });
+const post = (payload: unknown, headers: Record<string, string> = {}) =>
+  app.inject({ method: 'POST', url: '/api/runs', payload: payload as object, headers });
+const MISSING = '6f1c2a9e-0d5b-4c43-8d57-2f0e2a1b9c11';
 
 describe('POST /api/runs', () => {
-  it('creates a run with a null scenario', async () => {
+  it('creates a run with a null scenario without calling the scenarios service', async () => {
     const res = await post(validRun());
     expect(res.statusCode).toBe(201);
     expect(res.json()).toMatchObject(validRun());
     expect(res.json().id).toBeTypeOf('string');
     expect(res.json().createdAt).toBeTypeOf('string');
+    expect(t.scenarios.calls).toEqual([]);
   });
 
-  it('creates a run linked to an existing scenario', async () => {
-    const sc = (await app.inject({ method: 'POST', url: '/api/scenarios', payload: validScenario() })).json();
-    const res = await post(validRun({ scenarioId: sc.id }));
+  it('creates a run linked to an existing scenario and forwards the request id', async () => {
+    const id = t.scenarios.add();
+    const res = await post(validRun({ scenarioId: id }), { 'x-request-id': 'req-7' });
     expect(res.statusCode).toBe(201);
-    expect(res.json().scenarioId).toBe(sc.id);
+    expect(res.json().scenarioId).toBe(id);
+    expect(t.scenarios.calls).toEqual([{ id, requestId: 'req-7' }]);
   });
 
-  it('returns 404 when the scenario does not exist', async () => {
-    const res = await post(validRun({ scenarioId: '6f1c2a9e-0d5b-4c43-8d57-2f0e2a1b9c11' }));
+  it('returns 404 "Scenario not found" when the scenarios service says the scenario does not exist, and stores nothing', async () => {
+    const res = await post(validRun({ scenarioId: MISSING }));
     expect(res.statusCode).toBe(404);
-    expect(res.json().error.code).toBe('not_found');
+    expect(res.json()).toEqual({ error: { code: 'not_found', message: 'Scenario not found' } });
+    expect(await t.runs.list({ limit: 20 })).toEqual([]);
+  });
+
+  it('returns 503 upstream_unavailable when the scenarios service is unreachable, and stores nothing', async () => {
+    t.scenarios.down = true;
+    const res = await post(validRun({ scenarioId: MISSING }));
+    expect(res.statusCode).toBe(503);
+    expect(res.json().error.code).toBe('upstream_unavailable');
+    expect(await t.runs.list({ limit: 20 })).toEqual([]);
+  });
+
+  it('still records runs without a scenario while the scenarios service is down', async () => {
+    t.scenarios.down = true;
+    expect((await post(validRun())).statusCode).toBe(201);
   });
 
   it('accepts pathCost -1 for blocked runs', async () => {
@@ -96,26 +117,26 @@ describe('GET /api/runs', () => {
   });
 
   it('filters by scenarioId', async () => {
-    const a = (await app.inject({ method: 'POST', url: '/api/scenarios', payload: validScenario() })).json();
-    const b = (await app.inject({ method: 'POST', url: '/api/scenarios', payload: validScenario() })).json();
-    await seed(2, a.id);
-    await seed(3, b.id);
-    const list = (await app.inject({ method: 'GET', url: `/api/runs?scenarioId=${a.id}` })).json();
+    const a = t.scenarios.add();
+    const b = t.scenarios.add();
+    await seed(2, a);
+    await seed(3, b);
+    const list = (await app.inject({ method: 'GET', url: `/api/runs?scenarioId=${a}` })).json();
     expect(list).toHaveLength(2);
-    expect(list.every((r: { scenarioId: string }) => r.scenarioId === a.id)).toBe(true);
+    expect(list.every((r: { scenarioId: string }) => r.scenarioId === a)).toBe(true);
+  });
+
+  it('lists runs even when the scenarios service is down', async () => {
+    const a = t.scenarios.add();
+    await seed(1, a);
+    t.scenarios.down = true;
+    const res = await app.inject({ method: 'GET', url: `/api/runs?scenarioId=${a}` });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toHaveLength(1);
   });
 
   it('rejects a malformed scenarioId', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/runs?scenarioId=zzz' });
     expect(res.statusCode).toBe(400);
-  });
-
-  it('keeps runs (scenarioId becomes null) after their scenario is deleted', async () => {
-    const sc = (await app.inject({ method: 'POST', url: '/api/scenarios', payload: validScenario() })).json();
-    await seed(1, sc.id);
-    await app.inject({ method: 'DELETE', url: `/api/scenarios/${sc.id}` });
-    const list = (await app.inject({ method: 'GET', url: '/api/runs' })).json();
-    expect(list).toHaveLength(1);
-    expect(list[0].scenarioId).toBeNull();
   });
 });
