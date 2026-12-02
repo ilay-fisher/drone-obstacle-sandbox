@@ -2,8 +2,9 @@
 
 A browser sandbox where a drone plans and re-plans its route through a city grid in real
 time. The pathfinding engine is C++17 (A* and incremental D* Lite) compiled to
-WebAssembly; a React + TypeScript + Canvas app renders it at 60 FPS; a Fastify +
-PostgreSQL service stores scenarios and mission telemetry.
+WebAssembly; a React + TypeScript + Canvas app renders it at 60 FPS; a small set of
+Fastify microservices behind an API gateway, each with its own PostgreSQL database, stores
+scenarios and mission telemetry.
 
 ![Sandbox screenshot](docs/screenshot.png)
 
@@ -33,11 +34,22 @@ Delivery plan and per-workstream reports: `docs/WORKFLOW.html`, `docs/reports/`.
  +-------------------------------|----------------------------------+
                                  | fetch /api (Vite proxy)
                                  v
-            Fastify API (TypeScript, zod, pino)  :3001
-                                 |
-                                 v
-                     PostgreSQL 16 (scenarios, runs)
+                  API gateway (Fastify)  :3001  (only published API port)
+                     |                          |
+          /api/scenarios*                /api/runs, /api/stats
+                     v                          v
+          scenarios service :4001  <-->  telemetry service :4002
+                     |            (internal calls)   |
+                     v                               v
+          PostgreSQL db "scenarios"       PostgreSQL db "telemetry"
+          (role scenarios)                (role telemetry)
 ```
+
+The gateway routes the public API (`docs/CONTRACTS.md` section 4) to the service that owns each
+path, adds CORS, rate limiting and request ids, and serves `/health` and `/docs`. The scenarios
+and telemetry services are reachable only on the Compose network; each reads and writes only its
+own database, and they talk to each other through small internal endpoints (section 5). Design
+rationale: ADR-001 in `docs/DECISIONS.md`.
 
 ## Tech stack
 
@@ -45,32 +57,50 @@ Delivery plan and per-workstream reports: `docs/WORKFLOW.html`, `docs/reports/`.
 |---|---|
 | Engine | C++17, Emscripten 4.0.10 (embind), Docker-based build |
 | Frontend | React 18, TypeScript (strict), Vite, HTML5 Canvas, Vitest |
-| Backend | Node.js 24, Fastify, zod, pino, PostgreSQL 16, SQL migrations, Vitest |
-| Ops | Docker Compose, GitHub Actions CI (C++, Wasm, server, web jobs) |
+| Backend | Microservices (scenarios, telemetry) behind an API gateway: Node.js 24, Fastify, zod, pino, PostgreSQL 16 (one database per service), SQL migrations, Vitest |
+| Ops | Docker Compose, GitHub Actions CI (C++, Wasm, services, Compose smoke test, web jobs) |
 
 ## Run it
 
 Prerequisites: Docker, Node.js 20+.
 
 ```bash
-docker compose up -d            # PostgreSQL + API on :3001
+docker compose up -d --build    # PostgreSQL + scenarios + telemetry + gateway (API on :3001)
 ./cpp/build.sh                  # optional: rebuild Wasm (runs inside emscripten/emsdk image)
 cd web && npm install && npm run dev
 ```
 
 If port 3001 or 5432 is taken, override them: `API_PORT=3101 DB_PORT=55432 docker compose up -d`
-and start the web app with `API_TARGET=http://localhost:3101 npm run dev`.
+and start the web app with `API_TARGET=http://localhost:3101 npm run dev`. See `.env.example` for
+all overrides (`API_PORT`, `DB_PORT`, `LOG_LEVEL`, `CORS_ORIGIN`).
+
+Only the gateway (API) and Postgres are published, both bound to 127.0.0.1; the scenarios and
+telemetry services are internal to the Compose network. Check the stack end to end with
+`infra/smoke.sh` (set `API_PORT` if you changed it).
+
+Upgrading from the single-database version: the data layout changed (one database per service),
+so run `docker compose down -v` once to drop the old volume (this deletes the old local data),
+then start the stack again.
 
 Open http://localhost:5173. API docs (OpenAPI / Swagger UI) are at http://localhost:3001/docs. Without the API the sandbox still works; only save/load and
 run history are disabled. Without the Wasm build the app falls back to the TypeScript
 planner and the HUD shows `TS Fallback`.
 
-Tests:
+## Tests
 
 ```bash
 g++ -std=c++17 -O2 cpp/planner.cpp cpp/test_planner.cpp -o /tmp/test_planner && /tmp/test_planner
-cd server && npm test
+cd services && npm ci && npm test
 cd web && npm test
+```
+
+The services' integration tests need real databases and are skipped unless both variables are
+set (CI sets them and fails if anything is skipped):
+
+```bash
+SCENARIOS_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/scenarios \
+TELEMETRY_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/telemetry \
+  npm test --prefix services
 ```
 
 ## A* vs D* Lite
@@ -91,7 +121,8 @@ cd web && npm test
 ```
 cpp/        C++ engine, embind bindings, Wasm build script, unit tests
 web/        Vite + React visualizer
-server/     Fastify REST API, migrations, tests
+services/   gateway, scenarios, telemetry (Fastify) + shared library, one npm workspace
+infra/      Postgres init script (databases and roles), Compose smoke test
 docs/       CONTRACTS.md (interfaces), WORKFLOW.html (plan), reports/
 ```
 
