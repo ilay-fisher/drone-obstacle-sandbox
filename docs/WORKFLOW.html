@@ -104,6 +104,16 @@
     <tr><td>#16 <code>feat/ui-intro-polish</code></td><td>Still-weak fixes: event-driven intro, quiet D* prewarm, deliberate wall, idle HUD, tap-to-skip, card art</td><td>Merged</td><td>380 tests after merge; step 4 shows only the real repair</td></tr>
   </table>
 
+  <h2>Backend microservices split</h2>
+  <p class="sub">Spec: <code>docs/CONTRACTS.md</code> section 5, ADR-001 in <code>docs/DECISIONS.md</code>. Domain split behind a gateway, database per service, Docker Compose only. Public API unchanged. Each code PR checked by a fresh verifier agent. Report: <code>docs/reports/microservices.md</code>.</p>
+  <table>
+    <tr><th>PR</th><th>Area</th><th>Status</th><th>Notes</th></tr>
+    <tr><td>#18, #20 <code>docs/*</code></td><td>Contracts section 5, ADR-001, project CLAUDE.md, gateway details</td><td>Merged</td><td>Contract first</td></tr>
+    <tr><td>#19 <code>feat/svc-gateway</code></td><td>Gateway: routing, /internal block, helmet, CORS, rate limit, request ids, aggregated /health and /docs</td><td>Merged</td><td>102 tests; verifier 9/9 PASS</td></tr>
+    <tr><td>#21 <code>feat/svc-split</code></td><td>shared, scenarios and telemetry services, own databases, cross-service rules, ci-services</td><td>Merged</td><td>236 tests in the services workspace, integration on Postgres; verifier 8/8 PASS</td></tr>
+    <tr><td>#22 <code>chore/svc-compose</code></td><td>Compose stack, per-service roles, smoke test in CI, README</td><td>Merged</td><td>Verifier 7/7 PASS; manager browser check through the gateway</td></tr>
+  </table>
+
   <h2>Review gate (every PR)</h2>
   <table>
     <tr><th>Check</th><th>How</th></tr>

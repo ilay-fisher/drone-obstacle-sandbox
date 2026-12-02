@@ -62,7 +62,7 @@ rationale: ADR-001 in `docs/DECISIONS.md`.
 
 ## Run it
 
-Prerequisites: Docker, Node.js 20+.
+Prerequisites: Docker; Node.js 24+ for the services workspace, 20+ for the web app.
 
 ```bash
 docker compose up -d --build    # PostgreSQL + scenarios + telemetry + gateway (API on :3001)
