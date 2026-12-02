@@ -71,3 +71,19 @@ jobs:
           tags: drone-sandbox-${{ matrix.service }}:ci
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+  compose-smoke:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the stack (waits for every healthcheck)
+        run: docker compose up -d --build --wait
+      - name: Smoke test through the gateway
+        run: infra/smoke.sh
+      - name: Compose logs (on failure)
+        if: failure()
+        run: docker compose ps -a; docker compose logs --no-color
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v
