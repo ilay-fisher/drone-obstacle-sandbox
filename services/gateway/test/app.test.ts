@@ -69,7 +69,7 @@ describe('routing table', () => {
   });
 
   it('returns 404 not_found for unknown paths', async () => {
-    for (const url of ['/', '/api', '/api/nope', '/nope', '/api/scenariosX', '/api/runsX']) {
+    for (const url of ['/', '/api', '/api/nope', '/nope', '/api/scenariosX', '/api/runsX', '/api/runs/1', '/api/stats/x']) {
       const res = await app.inject({ method: 'GET', url });
       expect(res.statusCode, url).toBe(404);
       expect(res.json().error.code, url).toBe('not_found');
@@ -100,17 +100,13 @@ describe('/internal is never proxied', () => {
     '/api/scenarios/..\\internal',
     '/%69nternal/scenarios/abc',
     '/internal%2fscenarios/abc',
-    '/api/scenarios/./abc',
   ];
   for (const method of ['GET', 'POST', 'DELETE'] as const) {
     it.each(variants)(`${method} %s -> 404 not_found, upstream never called`, async (url) => {
-      const seen: string[] = [];
-      scenarios.app.addHook('onRequest', async (req) => void seen.push(req.url));
-      telemetry.app.addHook('onRequest', async (req) => void seen.push(req.url));
       const res = await app.inject({ method, url });
       expect(res.statusCode).toBe(404);
       expect(res.json()).toEqual({ error: { code: 'not_found', message: expect.any(String) } });
-      expect(seen).toEqual([]);
+      expect([...scenarios.seen, ...telemetry.seen]).toEqual([]);
     });
   }
 });
@@ -145,6 +141,8 @@ describe('rate limit', () => {
     expect(codes).toEqual([200, 200, 429]);
     const limited = await app.inject({ method: 'POST', url: '/api/runs', payload: {} });
     expect(limited.json().error.code).toBe('rate_limited');
+    // One budget per client across all POST routes.
+    expect((await app.inject({ method: 'POST', url: '/api/scenarios', payload: {} })).statusCode).toBe(429);
     for (let i = 0; i < 6; i++) {
       expect((await app.inject({ method: 'GET', url: '/api/runs' })).statusCode).toBe(200);
       expect((await app.inject({ method: 'GET', url: '/health' })).statusCode).toBe(200);
@@ -170,14 +168,10 @@ describe('upstream failures', () => {
   });
 
   it('503 upstream_unavailable when the upstream does not answer in time', async () => {
-    telemetry.app.get('/api/runs/slow', async () => {
-      await new Promise((r) => setTimeout(r, 1500));
-      return { late: true };
-    });
     await app.close();
     app = await buildGateway(scenarios.url, telemetry.url, { upstreamTimeoutMs: 300 });
     const started = Date.now();
-    const res = await app.inject({ method: 'GET', url: '/api/runs/slow' });
+    const res = await app.inject({ method: 'GET', url: '/api/runs?fake=slow' });
     expect(res.statusCode).toBe(503);
     expect(res.json().error.code).toBe('upstream_unavailable');
     expect(Date.now() - started).toBeLessThan(1400);
@@ -197,15 +191,15 @@ describe('upstream failures', () => {
   });
 
   it('passes upstream 4xx and 5xx bodies through unchanged', async () => {
-    const notFound = await app.inject({ method: 'GET', url: '/api/scenarios/missing' });
+    const notFound = await app.inject({ method: 'GET', url: '/api/scenarios/x?fake=404' });
     expect(notFound.statusCode).toBe(404);
     expect(notFound.json()).toEqual({ error: { code: 'not_found', message: 'Scenario not found' } });
 
-    const invalid = await app.inject({ method: 'POST', url: '/api/runs/invalid', payload: {} });
+    const invalid = await app.inject({ method: 'POST', url: '/api/runs?fake=400', payload: {} });
     expect(invalid.statusCode).toBe(400);
     expect(invalid.json()).toEqual({ error: { code: 'validation_error', message: 'replans: bad' } });
 
-    const boom = await app.inject({ method: 'GET', url: '/api/stats/boom' });
+    const boom = await app.inject({ method: 'GET', url: '/api/stats?fake=500' });
     expect(boom.statusCode).toBe(500);
     expect(boom.json()).toEqual({ error: { code: 'internal_error', message: 'Internal server error' } });
   });
@@ -324,10 +318,10 @@ describe('raw request targets over a real socket', () => {
     'GET /api/scenarios/%2e%2e/internal/x HTTP/1.1',
     'GET /api/scenarios/%2e%2e%2f%2e%2e%2finternal/x HTTP/1.1',
     'GET //internal/x HTTP/1.1',
+    'GET /api/scenarios/./abc HTTP/1.1',
+    'GET /api/scenarios/%2e/abc HTTP/1.1',
     'GET /API/scenarios HTTP/1.1',
   ])('%s -> 404 without reaching upstream', async (requestLine) => {
-    const seen: string[] = [];
-    scenarios.app.addHook('onRequest', async (req) => void seen.push(req.url));
     await app.listen({ port: 0, host: '127.0.0.1' });
     const { port } = app.server.address() as AddressInfo;
     const raw = await new Promise<string>((resolve, reject) => {
@@ -339,7 +333,7 @@ describe('raw request targets over a real socket', () => {
     });
     expect(raw).toMatch(/^HTTP\/1\.1 404/);
     expect(raw).toContain('"not_found"');
-    expect(seen).toEqual([]);
+    expect([...scenarios.seen, ...telemetry.seen]).toEqual([]);
   });
 });
 
