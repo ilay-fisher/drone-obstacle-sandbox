@@ -1,48 +1,61 @@
+// Environment parsing shared by every service: the base variables plus a generic fail-fast parser.
 import { z } from 'zod';
 
 const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
 
-const envSchema = z.object({
-  PORT: z.coerce.number().int().min(1).max(65535).default(3001),
-  DATABASE_URL: z.string().min(1),
-  LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
-  CORS_ORIGIN: z.string().min(1).default('http://localhost:5173'),
-  NODE_ENV: z.string().default('production'),
-});
-
-/** Validated runtime configuration. */
-export interface Config {
+/** Runtime configuration every service has. Services extend it with their own fields. */
+export interface BaseConfig {
   port: number;
   databaseUrl: string;
   logLevel: (typeof LOG_LEVELS)[number];
-  corsOrigin: string;
   nodeEnv: string;
 }
 
 /**
- * Parses and validates environment variables once at startup, so a misconfigured
- * deployment fails fast with a readable message instead of at the first request.
+ * Parses `env` against a zod object schema and throws one error naming every invalid variable,
+ * so a misconfigured deployment fails fast at startup instead of at the first request.
  *
- * @throws Error listing every invalid variable.
+ * @throws Error `Invalid configuration: VAR: reason; ...`
  */
-export function loadConfig(env: NodeJS.ProcessEnv): Config {
-  const parsed = envSchema.safeParse(env);
+export function parseEnv<S extends z.ZodType>(schema: S, env: NodeJS.ProcessEnv): z.infer<S> {
+  const parsed = schema.safeParse(env);
   if (!parsed.success) {
     const detail = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
     throw new Error(`Invalid configuration: ${detail}`);
   }
-  const e = parsed.data;
-  return { port: e.PORT, databaseUrl: e.DATABASE_URL, logLevel: e.LOG_LEVEL, corsOrigin: e.CORS_ORIGIN, nodeEnv: e.NODE_ENV };
+  return parsed.data;
 }
 
-/** Returns a copy of the config that is safe to log: the database URL keeps host and name but loses credentials. */
-export function describeConfig(config: Config): Record<string, unknown> {
+/**
+ * Reads PORT, DATABASE_URL, LOG_LEVEL and NODE_ENV.
+ *
+ * @param defaultPort the service's port when PORT is unset (4001 scenarios, 4002 telemetry).
+ */
+export function loadConfig(env: NodeJS.ProcessEnv, defaultPort: number): BaseConfig {
+  const e = parseEnv(
+    z.object({
+      PORT: z.coerce.number().int().min(1).max(65535).default(defaultPort),
+      DATABASE_URL: z.string().min(1),
+      LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
+      NODE_ENV: z.string().default('production'),
+    }),
+    env,
+  );
+  return { port: e.PORT, databaseUrl: e.DATABASE_URL, logLevel: e.LOG_LEVEL, nodeEnv: e.NODE_ENV };
+}
+
+/**
+ * Returns a copy of the config that is safe to log: `databaseUrl` is replaced by `database`
+ * (host and name, no credentials); every other field is kept as is.
+ */
+export function describeConfig(config: BaseConfig): Record<string, unknown> {
+  const { databaseUrl, ...rest } = config;
   let database = 'invalid-url';
   try {
-    const u = new URL(config.databaseUrl);
+    const u = new URL(databaseUrl);
     database = `${u.protocol}//${u.host}${u.pathname}`;
   } catch {
     // Keep the placeholder: never echo an unparsable URL, it may contain a password.
   }
-  return { port: config.port, logLevel: config.logLevel, corsOrigin: config.corsOrigin, nodeEnv: config.nodeEnv, database };
+  return { ...rest, database };
 }

@@ -1,10 +1,8 @@
+// Base Fastify app shared by every service: zod type provider, request ids, one error handler,
+// GET /health and GET /openapi.json. Edge concerns (helmet, CORS, rate limit, swagger UI) belong to the gateway.
 import { randomUUID } from 'node:crypto';
-import cors from '@fastify/cors';
-import helmet from '@fastify/helmet';
-import rateLimit from '@fastify/rate-limit';
 import swagger from '@fastify/swagger';
-import swaggerUi from '@fastify/swagger-ui';
-import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyBaseLogger } from 'fastify';
 import {
   hasZodFastifySchemaValidationErrors,
   isResponseSerializationError,
@@ -13,28 +11,19 @@ import {
   validatorCompiler,
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
-import { AppError } from './errors.js';
-import type { RunRepository, ScenarioRepository } from './repositories/types.js';
-import { runRoutes } from './routes/runs.js';
-import { scenarioRoutes } from './routes/scenarios.js';
 import { z } from 'zod';
+import { AppError } from './errors.js';
 
-/** Per-client limit applied to POST routes. */
-export interface RateLimitConfig {
-  max: number;
-  timeWindowMs: number;
-}
-
-/** Everything the app needs from the outside world, injected so tests can swap it. */
-export interface AppDeps {
-  scenarios: ScenarioRepository;
-  runs: RunRepository;
+/** Inputs of {@link buildBaseApp}. */
+export interface BaseAppOptions {
+  /** Shown as the OpenAPI document title, e.g. "Scenarios service". */
+  title: string;
+  /** One-line description for the OpenAPI document. */
+  description?: string;
   /** Resolves true when the database answers; used only by /health. */
   checkDb: () => Promise<boolean>;
   /** A pino logger, or false to silence logs (tests). */
   logger?: FastifyBaseLogger | false;
-  corsOrigin?: string;
-  rateLimit?: RateLimitConfig;
 }
 
 const STATUS_CODES: Record<number, string> = {
@@ -45,22 +34,29 @@ const STATUS_CODES: Record<number, string> = {
   429: 'rate_limited',
 };
 
-/**
- * Builds the Fastify instance without listening, so tests use `app.inject()` and
- * production wires real Postgres repositories in `server.ts`.
- *
- * Every error leaves through one handler in the `{ error: { code, message } }`
- * format; unexpected errors are logged with context but never echoed to clients.
- */
-export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
-  const limit = deps.rateLimit ?? { max: 120, timeWindowMs: 60_000 };
-  const app = Fastify({
-    ...(deps.logger ? { loggerInstance: deps.logger } : { logger: false }),
+function createFastify(logger: FastifyBaseLogger | false | undefined) {
+  return Fastify({
+    ...(logger ? { loggerInstance: logger } : { logger: false }),
     genReqId: () => randomUUID(),
+    // An incoming x-request-id (set by the gateway or a calling service) wins over a generated id.
     requestIdHeader: 'x-request-id',
     // Largest legal grid is 128x128 = 16 KiB (about 22 KiB as base64).
     bodyLimit: 128 * 1024,
   }).withTypeProvider<ZodTypeProvider>();
+}
+
+/** The Fastify instance type every service builds on. */
+export type BaseApp = ReturnType<typeof createFastify>;
+
+/**
+ * Builds the Fastify instance without listening, so tests use `app.inject()`.
+ *
+ * Every error leaves through one handler in the `{ error: { code, message } }` format;
+ * unexpected errors are logged with context but never echoed to clients. The request id is
+ * returned in the `x-request-id` response header.
+ */
+export async function buildBaseApp(options: BaseAppOptions): Promise<BaseApp> {
+  const app = createFastify(options.logger);
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
 
@@ -85,18 +81,20 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   app.setNotFoundHandler((_req, reply) =>
     reply.code(404).send({ error: { code: 'not_found', message: 'Route not found' } }),
   );
-
-  await app.register(helmet);
-  await app.register(cors, { origin: deps.corsOrigin ?? 'http://localhost:5173' });
-  await app.register(rateLimit, {
-    global: false,
-    errorResponseBuilder: () => new AppError(429, 'rate_limited', 'Too many requests, slow down'),
+  app.addHook('onSend', async (req, reply) => {
+    reply.header('x-request-id', req.id);
   });
+
   await app.register(swagger, {
-    openapi: { info: { title: 'Drone Sandbox API', version: '1.0.0', description: 'Scenarios and run telemetry' } },
+    openapi: { info: { title: options.title, version: '1.0.0', description: options.description ?? options.title } },
     transform: jsonSchemaTransform,
   });
-  await app.register(swaggerUi, { routePrefix: '/docs' });
+
+  app.get('/openapi.json', {
+    logLevel: 'warn',
+    schema: { hide: true },
+    handler: async () => app.swagger(),
+  });
 
   app.get('/health', {
     // Docker polls this every few seconds; keep it out of the info-level logs.
@@ -107,14 +105,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       response: { 200: z.object({ status: z.literal('ok'), db: z.enum(['ok', 'down']) }) },
     },
     handler: async (req) => {
-      const up = await deps.checkDb().catch((err: unknown) => {
+      const up = await options.checkDb().catch((err: unknown) => {
         req.log.warn({ err }, 'health check: database unreachable');
         return false;
       });
       return { status: 'ok' as const, db: up ? ('ok' as const) : ('down' as const) };
     },
   });
-  await app.register(scenarioRoutes(deps.scenarios, limit), { prefix: '/api' });
-  await app.register(runRoutes(deps.runs, limit), { prefix: '/api' });
   return app;
 }

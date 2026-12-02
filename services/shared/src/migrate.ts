@@ -1,10 +1,8 @@
+// SQL migration runner. Each service points it at its own `migrations/` directory and database.
 import { readdir, readFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
 
-/** Works from both src/ (tsx, vitest) and dist/ (compiled): migrations/ is a sibling of each. */
-const DEFAULT_DIR = fileURLToPath(new URL('../migrations', import.meta.url));
-/** Arbitrary constant key so concurrent API replicas serialize their startup migrations. */
+/** Arbitrary constant key so concurrent replicas of one service serialize their startup migrations. */
 const LOCK_KEY = 727_274;
 
 /**
@@ -12,11 +10,12 @@ const LOCK_KEY = 727_274;
  * in filename order, each inside its own transaction.
  *
  * Idempotent: a second call applies nothing. A Postgres advisory lock makes it safe
- * when several instances start at once.
+ * when several instances start at once (the lock is per database, so services do not interfere).
  *
+ * @param dir absolute path of the service's migrations directory.
  * @returns names of the files applied by this call.
  */
-export async function runMigrations(pool: pg.Pool, dir: string = DEFAULT_DIR): Promise<string[]> {
+export async function runMigrations(pool: pg.Pool, dir: string): Promise<string[]> {
   const client = await pool.connect();
   const applied: string[] = [];
   try {

@@ -1,8 +1,10 @@
-node_modules
-dist
-test
-coverage
+**/node_modules
+**/dist
+**/test
+**/coverage
+**/*.md
+**/.env
+**/.env.example
+**/Dockerfile
 .git
-*.md
-Dockerfile
 .dockerignore

@@ -31,13 +31,14 @@ describe('loadConfig', () => {
   });
 
   it('keeps extra fields in the loggable view and masks an unparsable database url', () => {
-    const view = describeConfig({
+    const config = {
       port: 1,
       databaseUrl: 'not a url with password',
-      logLevel: 'info',
+      logLevel: 'info' as const,
       nodeEnv: 'x',
       telemetryUrl: 'http://t:4002',
-    });
+    };
+    const view = describeConfig(config);
     expect(view).toMatchObject({ telemetryUrl: 'http://t:4002', database: 'invalid-url' });
     expect(JSON.stringify(view)).not.toContain('password');
   });

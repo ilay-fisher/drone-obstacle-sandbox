@@ -1,12 +1,13 @@
+// Scenario routes: public CRUD under /api/scenarios and the internal existence check.
+import { NotFoundError } from '@drone/shared';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { NotFoundError } from '../errors.js';
 import type { ScenarioRepository } from '../repositories/types.js';
-import { errorSchema, idParamsSchema, scenarioInputSchema, scenarioSchema, scenarioSummarySchema } from '../schemas.js';
-import type { RateLimitConfig } from '../app.js';
+import { errorSchema, idParamsSchema, scenarioExistsSchema, scenarioInputSchema, scenarioSchema, scenarioSummarySchema } from '../schemas.js';
+import type { TelemetryNotifier } from '../telemetryClient.js';
 
-/** Scenario CRUD under /api/scenarios. */
-export function scenarioRoutes(repo: ScenarioRepository, limit: RateLimitConfig): FastifyPluginAsyncZod {
+/** Scenario CRUD under /api/scenarios (mounted with prefix /api). */
+export function scenarioRoutes(repo: ScenarioRepository, telemetry: TelemetryNotifier): FastifyPluginAsyncZod {
   return async (app) => {
     app.get('/scenarios', {
       schema: { tags: ['scenarios'], summary: 'List scenarios (summaries, newest first)', response: { 200: z.array(scenarioSummarySchema) } },
@@ -23,7 +24,6 @@ export function scenarioRoutes(repo: ScenarioRepository, limit: RateLimitConfig)
     });
 
     app.post('/scenarios', {
-      config: { rateLimit: { max: limit.max, timeWindow: limit.timeWindowMs } },
       schema: { tags: ['scenarios'], summary: 'Create a scenario', body: scenarioInputSchema, response: { 201: scenarioSchema, 400: errorSchema } },
       handler: async (req, reply) => {
         const scenario = await repo.create(req.body);
@@ -39,8 +39,34 @@ export function scenarioRoutes(repo: ScenarioRepository, limit: RateLimitConfig)
     app.delete('/scenarios/:id', {
       schema: { tags: ['scenarios'], summary: 'Delete a scenario (its runs are kept)', params: idParamsSchema, response: { 204: z.null().describe('Deleted'), 404: errorSchema } },
       handler: async (req, reply) => {
-        if (!(await repo.delete(req.params.id))) throw new NotFoundError('Scenario');
+        const { id } = req.params;
+        if (!(await repo.delete(id))) throw new NotFoundError('Scenario');
+        // The delete is already committed: a telemetry failure must not fail it (CONTRACTS.md 5.3).
+        // The runs keep a dangling scenarioId until the notification succeeds.
+        try {
+          await telemetry.scenarioDeleted(id, req.id);
+        } catch (err) {
+          req.log.error({ err, scenarioId: id, requestId: req.id }, 'telemetry was not notified of scenario deletion');
+        }
         return reply.code(204).send(null);
+      },
+    });
+  };
+}
+
+/** Routes for other services only (mounted with prefix /internal; the gateway never proxies them). */
+export function internalRoutes(repo: ScenarioRepository): FastifyPluginAsyncZod {
+  return async (app) => {
+    app.get('/scenarios/:id', {
+      schema: {
+        tags: ['internal'],
+        summary: 'Existence check used by the telemetry service',
+        params: idParamsSchema,
+        response: { 200: scenarioExistsSchema, 404: errorSchema },
+      },
+      handler: async (req) => {
+        if (!(await repo.exists(req.params.id))) throw new NotFoundError('Scenario');
+        return { id: req.params.id, exists: true as const };
       },
     });
   };

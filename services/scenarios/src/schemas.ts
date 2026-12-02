@@ -1,3 +1,4 @@
+// Zod schemas for the scenarios service (public shapes: docs/CONTRACTS.md section 4).
 import { z } from 'zod';
 
 /** Cell values: 0 free, 1 wall, 2 wind/jamming zone (docs/CONTRACTS.md section 1). */
@@ -57,39 +58,9 @@ export const scenarioSummarySchema = z.object({
 });
 export type ScenarioSummary = z.infer<typeof scenarioSummarySchema>;
 
-const nonNegative = z.number().min(0).finite();
-
-/** Run telemetry body. pathCost is -1 when no path was found (see DronePlanner.getPathCost). */
-export const runInputSchema = z.object({
-  scenarioId: z.uuid().nullable(),
-  engineMode: z.enum(['C++ Wasm', 'TS Fallback']),
-  planMode: z.enum(['astar', 'dstar']),
-  status: z.enum(['reached', 'blocked', 'aborted']),
-  replans: int.min(0).max(2_147_483_647),
-  avgReplanMs: nonNegative,
-  maxReplanMs: nonNegative,
-  nodesExpanded: int.min(0).max(2_147_483_647),
-  pathCost: z.number().min(-1).finite(),
-  durationMs: nonNegative,
-});
-export type RunInput = z.infer<typeof runInputSchema>;
-
-export const runSchema = runInputSchema.extend(idFields);
-export type Run = z.infer<typeof runSchema>;
-
-export const statsSchema = z.object({
-  totalRuns: z.number(),
-  avgReplanMs: z.number(),
-  p95ReplanMs: z.number(),
-  byEngine: z.array(z.object({ mode: z.string(), runs: z.number(), avgReplanMs: z.number() })),
-});
-export type Stats = z.infer<typeof statsSchema>;
-
 export const idParamsSchema = z.object({ id: z.uuid() });
-export const runsQuerySchema = z.object({
-  scenarioId: z.uuid().optional(),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
-});
-export type RunsQuery = z.infer<typeof runsQuerySchema>;
+
+/** Response of the internal existence check used by the telemetry service. */
+export const scenarioExistsSchema = z.object({ id: z.uuid(), exists: z.literal(true) });
 
 export const errorSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
